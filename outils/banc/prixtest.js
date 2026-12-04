@@ -25,11 +25,11 @@ const fs = require('fs');
         const p0 = px(s.m, buy), p1 = px(s.m, sell < last ? sell : last);
         if (!p0 || !p1) return;
         c.px = [p0, keep[1]];
-        const { f, mv, fv } = Analyse.market(c, i);
+        const { f, mv, fv, perMed } = Analyse.market(c, i);
         const vals = [fv.sector, fv.dcf].filter(Number.isFinite);
         r.push({ n: c.n, y, ret: p1 / p0 - 1, mv: mv[0], vae: f.vae, vaeTh: f.vaeTh, roce: f.roce, k: f.k,
           gap: vals.length && Number.isFinite(f.mcap) ? f.mcap / (vals.reduce((a, b) => a + b, 0) / vals.length) - 1 : null,
-          gapDcf: Number.isFinite(fv.dcf) && Number.isFinite(f.mcap) ? f.mcap / fv.dcf - 1 : null, per: f.per });
+          gapDcf: Number.isFinite(fv.dcf) && Number.isFinite(f.mcap) ? f.mcap / fv.dcf - 1 : null, per: f.per, perMed, ni: f.ni, c: c.c });
       });
       c.px = keep;
     }

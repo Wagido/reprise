@@ -354,7 +354,7 @@ const starBtn = (id) => `<button class="star" data-star="${esc(id)}" aria-presse
 // ---------- Tableau principal ----------
 const COLS = [
   { key: "fav", label: "★", cls: "star-col", title: "Mes valeurs préférées", get: (r) => (Fav.has(r.c.id) ? 1 : 0), fmt: (r) => starBtn(r.c.id) },
-  { key: "name", label: "Société", cls: "l", get: (r) => r.c.n, fmt: (r) => `${esc(r.c.n)}<span class="flag">${r.c.c}${r.c.t ? " · " + esc(r.c.t) : ""}</span>` },
+  { key: "name", label: "Société", cls: "l", get: (r) => r.c.n, fmt: (r) => `${esc(r.c.n)}<span class="flag">${r.c.c}${r.c.t ? " · " + esc(r.c.t) : ""}${r.c.off ? " · retirée de la cote" : ""}</span>` },
   { key: "sector", label: "Secteur", cls: "l hide-sm", get: (r) => state.meta.sectors[r.c.s], fmt: (r) => esc(shortSector(r.c.s)) },
   { key: "score", label: "Score", get: (r) => r.score, fmt: (r) => (ok(r.score) ? `<span class="score">${r.score}</span>` : '<span class="na">—</span>') },
   { key: "rev", label: "CA M€", get: (r) => r.m.rev, fmt: (r) => money(r.m.rev) },
@@ -778,7 +778,7 @@ function openDetail(c, yearIdx, tab) {
       ${c.est && c.est.length ? ` · <span class="est-i" tabindex="0" title="Estimé à partir d'étiquettes propres à la société (à vérifier dans la source) : ${esc(c.est.map((f) => (state.meta.fields[f] || {}).label || f).join(", ").toLowerCase())}.">≈ ${c.est.length} poste${c.est.length > 1 ? "s" : ""} estimé${c.est.length > 1 ? "s" : ""}</span>` : ""}</p>
     ${c.sf !== "SIC" && c.sd ? `<details class="desc-d"><summary>${esc(c.sd.length > 110 ? c.sd.slice(0, 110).replace(/\s+\S*$/, "") + "…" : c.sd)}</summary>${c.sd.length > 110 ? `<p class="desc">${esc(c.sd)}</p>` : ""}</details>` : ""}
     <div class="chips fiche-bar">${tabs}<span class="sep"></span>${chips}
-      <span class="fiche-tools"><button class="chip" data-allopen aria-pressed="${!!state.allOpen}">${state.allOpen ? "Tout replier" : "Tout déplier"}</button>
+      <span class="fiche-tools"><button class="chip" data-cmp="${c.id}" aria-pressed="${Cmp.has(c.id)}">${Cmp.has(c.id) ? "✓ Comparée" : "＋ Comparer"}</button><button class="chip" data-allopen aria-pressed="${!!state.allOpen}">${state.allOpen ? "Tout replier" : "Tout déplier"}</button>
       <button class="chip" data-wide aria-pressed="${document.body.classList.contains("fiche-large")}">${document.body.classList.contains("fiche-large") ? "⤡ Réduire" : "⤢ Plein écran"}</button></span></div>
     ${tab === "analyse" ? Analyse.render(c, i) : comptes}`;
   $("detailBody").onchange = (e) => {
@@ -806,6 +806,11 @@ function openDetail(c, yearIdx, tab) {
     }
     const b = e.target.closest("button.chip");
     if (!b) return;
+    if (b.dataset.cmp) {
+      Cmp.toggle(b.dataset.cmp);
+      b.setAttribute("aria-pressed", Cmp.has(c.id)); b.textContent = Cmp.has(c.id) ? "✓ Comparée" : "＋ Comparer";
+      return;
+    }
     if (b.hasAttribute("data-wide")) {
       const on = document.body.classList.toggle("fiche-large");
       b.setAttribute("aria-pressed", on); b.textContent = on ? "⤡ Réduire" : "⤢ Plein écran";
@@ -837,6 +842,103 @@ function applyAllOpen() {
     else { d.open = false; if (d.classList.contains("step")) d.setAttribute("name", "etapes"); }
   }
 }
+
+
+// ---------- Comparaison côte à côte (2 ou 3 sociétés) ----------
+// Panier gardé dans le navigateur ; barre flottante « Comparer » ; la comparaison s'ouvre en plein écran.
+const Cmp = (() => {
+  let ids = [];
+  try { ids = JSON.parse(localStorage.getItem("reprise.cmp") || "[]"); } catch (e) { ids = []; }
+  const save = () => { try { localStorage.setItem("reprise.cmp", JSON.stringify(ids)); } catch (e) { /* ignoré */ } };
+  const MAX = 3;
+  function has(id) { return ids.includes(id); }
+  function toggle(id) {
+    if (has(id)) ids = ids.filter((x) => x !== id);
+    else { ids.push(id); if (ids.length > MAX) ids.shift(); }
+    save(); bar();
+  }
+  function list() { return ids.map((id) => state.companies.find((c) => c.id === id)).filter(Boolean); }
+  function bar() {
+    let el = $("cmpBar");
+    if (!el) { el = document.createElement("div"); el.id = "cmpBar"; el.className = "cmp-bar"; document.body.appendChild(el); }
+    const cs = state.companies ? list() : [];
+    el.hidden = !cs.length || SPACE_OF[state.view] !== "invest";
+    document.body.classList.toggle("has-cmp", !el.hidden);
+    el.innerHTML = `<span class="cmp-l">Comparer (${cs.length}/3) :</span>${cs.map((c) => `<span class="cmp-c">${esc(c.n.length > 22 ? c.n.slice(0, 21) + "…" : c.n)}<button data-rm="${c.id}" aria-label="Retirer">×</button></span>`).join("")}
+      <button class="chip cmp-go" ${cs.length < 2 ? "disabled title=\"Ajouter au moins 2 sociétés (bouton « ＋ Comparer » de la fiche)\"" : ""}>Voir la comparaison</button>`;
+    el.onclick = (e) => {
+      const rm = e.target.closest("[data-rm]");
+      if (rm) { toggle(rm.dataset.rm); const b = document.querySelector(`#detailBody [data-cmp="${rm.dataset.rm}"]`); if (b) { b.setAttribute("aria-pressed", "false"); b.textContent = "＋ Comparer"; } return; }
+      if (e.target.closest(".cmp-go")) show();
+    };
+  }
+  const COLS = ["#2f6db5", "#d9922e", "#7a4fb0"];
+  function chart(cs) {
+    const H = state.histo || {};
+    const ser = cs.map((c) => (H[c.id] ? H[c.id].m.filter((x) => x[1] > 0) : null));
+    const have = ser.filter((m) => m && m.length > 12);
+    if (have.length < 2) return `<p class="note">Courbes de cours : pas d'historique pour au moins deux de ces sociétés.</p>`;
+    // Base 100 au premier mois commun, sur 5 ans au plus.
+    let start = have.map((m) => m[0][0]).sort().pop();
+    const end = have.map((m) => m[m.length - 1][0]).sort()[0];
+    const d = new Date(end + "-01"); d.setMonth(d.getMonth() - 60);
+    const lim = d.toISOString().slice(0, 7);
+    if (start < lim) start = lim;
+    const months = [...new Set(have.flatMap((m) => m.map((x) => x[0])))].filter((x) => x >= start && x <= end).sort();
+    const at = (m, ym) => { let v = null; for (const [k, x] of m) { if (k <= ym) v = x; else break; } return v; };
+    const lines = ser.map((m) => (m && m.length > 12 ? months.map((ym) => { const b = at(m, start), v = at(m, ym); return b && v ? v / b * 100 : null; }) : null));
+    const all = lines.flat().filter(ok);
+    const lo = Math.min(...all) * 0.95, hi = Math.max(...all) * 1.05;
+    const W = 900, Hh = 220, L = 6, R = 46, T = 8, B = 22;
+    const x = (k) => L + k * (W - L - R) / Math.max(1, months.length - 1), y = (v) => T + (hi - v) / (hi - lo) * (Hh - T - B);
+    const step = [10, 20, 25, 50, 100, 200, 500].find((u) => (hi - lo) / u <= 6) || 1000;
+    const ticks = []; for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) ticks.push(v);
+    const svg = `<svg class="px-chart" viewBox="0 0 ${W} ${Hh}" role="img" aria-label="Cours comparés, base 100">
+      ${ticks.map((v) => `<line x1="${L}" x2="${W - R}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}" class="px-grid${v === 100 ? " base" : ""}"/><text x="${W - R + 6}" y="${(y(v) + 4).toFixed(1)}" class="px-ax">${v}</text>`).join("")}
+      ${months.map((ym, k) => (ym.endsWith("-01") ? `<text x="${x(k).toFixed(1)}" y="${Hh - 5}" text-anchor="middle" class="px-ax">${ym.slice(0, 4)}</text>` : "")).join("")}
+      ${lines.map((ln, j) => (ln ? `<polyline fill="none" stroke="${COLS[j]}" stroke-width="2.2" points="${ln.map((v, k) => (ok(v) ? `${x(k).toFixed(1)},${y(v).toFixed(1)}` : null)).filter(Boolean).join(" ")}"/>` : "")).join("")}
+    </svg>`;
+    const leg = cs.map((c, j) => { const ln = lines[j]; const v = ln ? ln.filter(ok).pop() : null;
+      return `<span class="cmp-k"><i style="background:${COLS[j]}"></i>${esc(c.n)} ${ok(v) ? `<b class="${v >= 100 ? "pos" : "neg"}">${v >= 100 ? "+" : ""}${nf0.format(v - 100)} %</b>` : "(pas d'historique)"}</span>`; }).join("");
+    return `<h3 class="cmp-h">Cours comparés depuis ${start.slice(5)}/${start.slice(0, 4)} (base 100, dividendes réinvestis)</h3>${svg}<p class="cmp-leg">${leg}</p>`;
+  }
+  function show() {
+    const cs = list();
+    if (cs.length < 2) return;
+    const ys = state.meta.years;
+    const S = cs.map((c) => { const i = lastYearIdx(c, ys.length - 1); return { c, i, ...Analyse.summary(c, i) }; });
+    const head = `<tr><th></th>${S.map(({ c, i }, j) => `<th class="cmp-n" style="border-top:3px solid ${COLS[j]}"><a href="#" data-go="${c.id}">${esc(c.n)}</a><small>${esc(state.meta.sectors[c.s] || "")} · comptes ${ys[i]}</small></th>`).join("")}</tr>`;
+    const P = (v) => (ok(v) ? nf1.format(v * 100) + " %" : "—"), X = (v) => (ok(v) ? nf1.format(v) + "×" : "—");
+    const M = (v) => (ok(v) ? nf0.format(v) : "—");
+    const line = (lab, fn) => `<tr><td class="l">${lab}</td>${S.map((x) => `<td>${fn(x)}</td>`).join("")}</tr>`;
+    const facts = [
+      line("Chiffre d'affaires (M)", ({ f, c }) => `${M(f.rev)} <small>${esc(c.cur)}</small>`),
+      line("Croissance (3 ans, par an)", ({ f }) => P(f.growth)),
+      line("Capitalisation (M)", ({ f, c }) => (ok(f.mcap) ? `${M(f.mcap)} <small>${esc(c.cur)}</small>` : "—")),
+      line("PER", ({ f }) => X(f.per)),
+      line("VE / EBE", ({ f }) => X(f.evEbitda)),
+      line("Rendement du dividende", ({ f }) => P(f.divYield)),
+    ].join("");
+    const groups = [["Les deux questions", ["A", "P"]], ["Les 4 étapes", [1, 2, 3, 4]], ["Le marché", ["€"]]];
+    const rows = groups.map(([g, ns]) => `<tr class="cmp-g"><td colspan="${S.length + 1}">${g}</td></tr>` + ns.map((n) => {
+      const r0 = S[0].rows.find((r) => r.n === n);
+      return `<tr><td class="l"><span class="num">${n}</span> ${r0.title}</td>${S.map(({ rows: R }) => { const r = R.find((q) => q.n === n);
+        return `<td class="cmp-v" title="${esc(r.full)}"><span class="cmp-s"><i class="light ${r.s}"></i>${r.short}</span><b>${r.big}</b><small>${r.sub}</small></td>`; }).join("")}</tr>`;
+    }).join("")).join("");
+    document.body.classList.add("fiche-large");
+    $("detailBody").innerHTML = `<h2>Comparaison</h2>
+      <p class="meta">Dernier exercice publié de chaque société. Survoler une case pour la phrase complète ; cliquer un nom pour sa fiche.</p>
+      ${chart(cs)}
+      <div class="tablewrap"><table class="cmp-t"><thead>${head}</thead><tbody>${facts}${rows}</tbody></table></div>`;
+    $("detailBody").onclick = (e) => {
+      const a = e.target.closest("[data-go]");
+      if (a) { e.preventDefault(); const c = state.companies.find((x) => x.id === a.dataset.go); if (c) openDetail(c); }
+    };
+    $("detailBody").onchange = null;
+    $("detail").hidden = false; $("detail").querySelector(".detail-inner").scrollTop = 0;
+  }
+  return { has, toggle, bar, show };
+})();
 
 // ---------- Export CSV ----------
 function exportCsv() {
@@ -926,6 +1028,7 @@ function setView(v) {
   });
   for (const s of ["list", "sectors", "compare", "pick", "nuages", "banc", "tdb", "pme", "ptdb", "lbo", "help"]) $("view-" + s).hidden = s !== v;
   document.body.dataset.view = v;
+  if (state.companies) Cmp.bar();
   syncHeader();
   if (splitMode()) { if ($("detail").hidden || !$("detailBody").innerHTML || state.splitOf !== v) showMethodPanel(); state.splitOf = v; }
   else $("detail").hidden = true;

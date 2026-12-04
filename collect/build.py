@@ -278,6 +278,7 @@ def main():
             # Cours de clôture et nombre d'actions : capitalisation actuelle.
             "px": (prices.get("us", {}) if c["country"] == "US" else prices.get("fr", {})).get(c["id"]),
             "ff": prices.get("us_float", {}).get(c["id"]),   # part du flottant (USA)
+            "off": prices.get("fr_off", {}).get(c["id"]),   # retirée de la cote : date de la dernière séance
             "v": values,
             "dh": div_hist,
         })

@@ -35,6 +35,14 @@ intéressé par la reprise d'entreprise et le stock picking.
   (version `?v=<sha>` dans la page) avant d'annoncer une publication ; `publish.yml` publie en 2 minutes.
 - Données dans `data/` et cache dans `cache/` : non versionnés.
 
+## Fait récemment
+- Fiche : cours en tête (data/histo.json : CAC 40, S&P 500 via Tiingo, France via seconde clé Alpha Vantage 24/jour),
+  tableau de synthèse dépliable, Plein écran, Tout déplier, ＋ Comparer (panier de 3, `Cmp` dans app.js).
+- Sociétés retirées de la cote : `off` (prices.py, dernière séance > 90 j) → plus de cours ni de verdict de prix.
+- Feu Marché : vert = « prix sans exigence particulière » (PER sous le secteur exigé), rouge = « prix exigeant » (banc d'essai).
+- Étape 3 : flux cumulés sur 5 ans, scénario de crise (EBE −30 % réglable). PME : filtre 🎯 Cibles de reprise, colonnes
+  valeur indicative et LBO (ans), bouton « Simuler la reprise » en tête de fiche.
+
 ## Idées en attente
-- Retraitements Vernimmen (IFRS 16, non récurrent, retraites), effet ciseaux, flux cumulés, scénario de crise.
-- Japon (EDINET, clé à demander), comparables cotés par sous-secteur, liste de cibles PME.
+- Retraitements retraites et IFRS 16 plus fins ; page « Quoi de neuf » sur les valeurs ★.
+- Japon (EDINET, clé à demander), comparables cotés par sous-secteur.

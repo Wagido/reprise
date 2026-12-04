@@ -233,14 +233,22 @@ def fr_prices(companies):
             json.dump(state, f)
     else:
         log("France : pas de clé ALPHAVANTAGE_API_KEY, cours déjà connus seulement")
-    out, dates = {}, []
+    # Sociétés retirées de la cote (OPA, radiation) : la dernière séance renvoyée date de plus de 90 jours.
+    # Pas de cours actuel pour elles (le dernier cours connu ferait croire à une valorisation actuelle).
+    days = sorted(st[1] for st in state.values() if st and st[1])
+    ref = datetime.date.fromisoformat(days[-1]) if days else datetime.date.today()
+    out, off, dates = {}, {}, []
     for c in companies:
         st = state.get(c["id"])
         sh = fr_shares(c)
+        if st and st[0] and st[1] and (ref - datetime.date.fromisoformat(st[1])).days > 90:
+            off[c["id"]] = st[1]
+            continue
         if st and st[0] and sh and sh > 0:
             out[c["id"]] = [round(st[0], 4), round(sh)]
             dates.append(st[1])
-    return out, (min(dates) if dates else None), (max(dates) if dates else None)
+    log(f"France : {len(off)} sociétés retirées de la cote (dernière séance de plus de 90 jours)")
+    return out, off, (min(dates) if dates else None), (max(dates) if dates else None)
 
 
 def main():
@@ -265,7 +273,7 @@ def main():
     log(f"USA : capitalisation pour {len(out['us'])} sociétés")
     out["us_float"] = us_float_share(companies, shares) if shares else (read_json("prices.json", {}) or {}).get("us_float", {})
     fr = read_json("raw_fr.json", {"companies": []})["companies"]
-    out["fr"], oldest, newest = fr_prices(fr)
+    out["fr"], out["fr_off"], oldest, newest = fr_prices(fr)
     out["date_fr"] = newest
     out["date_fr_oldest"] = oldest
     log(f"France : capitalisation pour {len(out['fr'])} sociétés")

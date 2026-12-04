@@ -58,7 +58,8 @@ const PME = (() => {
   function filters() {
     const num = (id) => { const v = $(id).value.trim(); return v === "" ? null : Number(v.replace(",", ".")); };
     return { q: $("pQ").value.trim().toLowerCase(), dep: $("pDep").value, sec: $("pSec").value,
-      caMin: num("pCaMin"), caMax: num("pCaMax"), meMin: num("pMeMin"), rembMax: num("pRembMax"), profit: $("pProfit").checked, holdings: $("pHold").checked };
+      caMin: num("pCaMin"), caMax: num("pCaMax"), meMin: num("pMeMin"), rembMax: num("pRembMax"), profit: $("pProfit").checked, holdings: $("pHold").checked,
+      cible: $("pCible").checked };
   }
 
   function rankFn(vals, hib) {
@@ -101,12 +102,27 @@ const PME = (() => {
       if (f.meMin !== null && !(ok(o.me) && o.me >= f.meMin)) continue;
       if (f.rembMax !== null && !(ok(o.remb) && o.remb <= f.rembMax)) continue;
       if (f.profit && !(o.rn > 0)) continue;
+      // Cibles de reprise : rentable, peu endettée, activité stable, et un montage LBO réaliste.
+      if (f.cible && !(o.rn > 0 && ok(o.me) && o.me >= 8 && (!ok(o.remb) || o.remb <= 3) && (!ok(o.auto) || o.auto >= 30)
+        && (!ok(o.g) || o.g >= -0.02) && ok(lboYears(o)) && lboYears(o) <= 7)) continue;
       // Holdings, sièges sociaux, gestion de fonds et location immobilière : pas des cibles opérationnelles.
       if (!f.holdings && /^(64\.2|64\.3|70\.10|68\.2|68\.1|66\.30)/.test(o.naf || "")) continue;
       out.push(o);
     }
     score(out);
     return out;
+  }
+
+  // Montage de reprise indicatif, pour le tableau : valeur d'entreprise au multiple de référence × EBE,
+  // et années pour rembourser une dette d'acquisition de 3,5× l'EBE avec 70 % de la CAF (même règle que la fiche).
+  function lboYears(o) {
+    const caf = ok(o.cafca) ? o.cafca / 100 * o.ca : null;
+    return ok(o.ebe) && o.ebe > 0 && ok(caf) && caf > 0 ? 3.5 * o.ebe / (caf * 0.7) : null;
+  }
+  function evRef(o) {
+    if (!(ok(o.ebe) && o.ebe > 0)) return null;
+    const r = multRef(o);
+    return (r ? r.m : 5) * o.ebe;
   }
 
   // ---------- Tableau ----------
@@ -121,6 +137,8 @@ const PME = (() => {
     { key: "remb", label: "Remb. (ans)", get: (o) => o.remb, fmt: (o) => (ok(o.remb) ? nf1.format(o.remb) : "—") },
     { key: "auto", label: "Autonomie fin.", get: (o) => o.auto, fmt: (o) => P1(o.auto) },
     { key: "bfrj", label: "BFR", get: (o) => o.bfrj, fmt: (o) => J(o.bfrj) },
+    { key: "ev", label: "Valeur indic.", get: (o) => evRef(o), fmt: (o) => `<span title="Valeur d'entreprise ≈ multiple de référence × EBE (avant trésorerie et dettes)">${K(evRef(o))}</span>` },
+    { key: "lbo", label: "LBO (ans)", get: (o) => lboYears(o), fmt: (o) => { const y = lboYears(o); return ok(y) ? `<span class="${y <= 7 ? "pos" : y > 10 ? "neg" : ""}" title="Années pour rembourser une dette d'acquisition de 3,5× l'EBE avec 70 % de la CAF">${nf1.format(y)}</span>` : "—"; } },
     { key: "eff", label: "Effectif", cls: "hide-sm", get: (o) => o.eff, fmt: (o) => esc(o.eff || "—") },
     { key: "y", label: "Exercice", cls: "hide-sm", get: (o) => o.y, fmt: (o) => o.y },
   ];
@@ -509,6 +527,8 @@ const PME = (() => {
       <h2>${esc(o.n)}</h2>
       <p class="meta">${esc(o.com || "")} (${esc(o.dep || "")}) · NAF ${esc(o.naf || "")} — ${esc(data.meta.sections[o.sec] || "")} · effectif ${esc(o.eff || "—")} · créée en ${esc(o.cr || "—")} · exercice ${o.y}
         · SIREN ${esc(o.siren)} · <a href="https://annuaire-entreprises.data.gouv.fr/entreprise/${esc(o.siren)}" target="_blank" rel="noopener">fiche officielle</a></p>
+      <p class="lbo-top">${ok(years) ? `${light(years <= 7 ? "green" : years <= 10 ? "orange" : "red")} Montage indicatif : dette d'acquisition de ${nf1.format(params.lev)}× l'EBE remboursée en ${nf1.format(years)} ans` : "Montage LBO non calculable"}
+        <button class="chip tab" data-tolbo aria-pressed="true">Simuler la reprise →</button></p>
       ${cubes(o, ss, { ...curV, titres: ok(titres) ? `${K(titres)}` : "—", titresSub: ok(titres) ? `titres${ok(pc.treso) ? "" : " hors trésorerie"} · ${nf1.format(mult)}× ${gloss("EBE retraité")}` : "EBE retraité négatif", years })}
       <h3 class="part"><span class="part-n">1</span> L'analyse financière <small>— deux questions, puis les 4 étapes ; cliquer une ligne pour le détail</small></h3>
       ${step("A", "Actionnaire : l'entreprise crée-t-elle de la valeur ?", "", `<div class="card"><h3>Rentabilité : ce que publie la base</h3><div class="kpis">
@@ -576,7 +596,7 @@ const PME = (() => {
       }
       const peer = e.target.closest("tr[data-peer]");
       if (peer) { const c = state.companies.find((x) => x.id === peer.dataset.peer); if (c) openDetail(c); return; }
-      if (e.target.id !== "toLbo") return;
+      if (e.target.id !== "toLbo" && !e.target.closest("[data-tolbo]")) return;
       LBO.fromPme(o, { mult, ebe: ebeR, detteNette: dettes - (ok(pc.treso) ? pc.treso : 0) });
       setView("lbo");
     };
@@ -602,8 +622,8 @@ const PME = (() => {
   function bindPme() {
     if (bound) return;
     bound = true;
-    for (const id of ["pQ", "pDep", "pSec", "pCaMin", "pCaMax", "pMeMin", "pRembMax", "pProfit", "pHold"]) {
-      $(id).addEventListener(id === "pDep" || id === "pSec" || id === "pProfit" || id === "pHold" ? "change" : "input", () => {
+    for (const id of ["pQ", "pDep", "pSec", "pCaMin", "pCaMax", "pMeMin", "pRembMax", "pProfit", "pHold", "pCible"]) {
+      $(id).addEventListener(["pDep", "pSec", "pProfit", "pHold", "pCible"].includes(id) ? "change" : "input", () => {
         clearTimeout(timer); timer = setTimeout(() => { st.shown = 100; render(); }, 200);
       });
     }

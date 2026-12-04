@@ -821,9 +821,73 @@ const Analyse = (() => {
       "Repères usuels de l'analyse financière : les connaître, mais toujours les replacer dans le contexte du secteur.") +
       (table ? card("Approche dynamique : tableau de financement", `M ${c.cur}`, table,
         "La CAF est reconstituée à partir des flux publiés (flux d'exploitation + variation du BFR). Les investissements sont financés d'abord par le flux disponible, puis, compte tenu de la distribution, par augmentation de capital ou endettement.") : "") +
-      cashFlow(f, c.cur) +
+      cumulFlows(c, i) + cashFlow(f, c.cur) + crisis(c, f) +
       card("Approche statique : liquidité", "", liquidity, "Le risque d'illiquidité s'apprécie en comparant les échéances des dettes à la vitesse de transformation des actifs en trésorerie.") +
       financialBalance(f, c.cur));
+  }
+
+
+  // Flux cumulés sur 5 ans au plus (Vernimmen) : sur plusieurs années, d'où vient l'argent et où est-il allé ?
+  // Lisse les à-coups d'un exercice (gros investissement, acquisition ponctuelle).
+  function cumulFlows(c, i) {
+    const ys = state.meta.years;
+    const idx = [];
+    for (let j = i; j >= 0 && idx.length < 5; j--) if (ok(figures(c, j).cfo)) idx.unshift(j); else if (idx.length) break;
+    if (idx.length < 3) return "";
+    const fs = idx.map((j) => figures(c, j));
+    const sum = (k) => { const v = fs.map((x) => x[k]).filter(ok); return v.length ? v.reduce((a, b) => a + b, 0) : 0; };
+    const cfo = sum("cfo"), capex = sum("capex"), acq = sum("acq"), div = sum("div"), bb = sum("buyback"), iss = sum("issue");
+    const fcf = cfo - capex, solde = fcf - acq - div - bb + iss;
+    const f0 = figures(c, idx[0] - 1), nd0 = ok(f0.netDebt) ? f0.netDebt : null, nd1 = fs[fs.length - 1].netDebt;
+    const dnd = ok(nd0) && ok(nd1) ? nd1 - nd0 : null;
+    const pc = (v) => (cfo > 0 ? ` <small>(${nf0.format(v / cfo * 100)} %)</small>` : "");
+    const row = (l, v, b, share = true) => `<tr><td class="l">${b ? `<b>${l}</b>` : l}</td><td>${b ? `<b>${M(v)}</b>` : M(v)}${share && v ? pc(Math.abs(v)) : ""}</td></tr>`;
+    const per = `${ys[idx[0]]}–${ys[idx[idx.length - 1]]}`;
+    const used = [[capex, "réinvesti dans l'outil"], [acq, "consacré aux acquisitions"], [div + bb, "rendu aux actionnaires"]]
+      .filter(([v]) => v > 0 && cfo > 0).map(([v, t]) => `${nf0.format(v / cfo * 100)} % ${t}`);
+    const txt = cfo > 0
+      ? `Sur ${per}, l'exploitation a dégagé ${M(cfo)} M ${esc(c.cur)} : ${used.join(", ") || "rien de notable réinvesti ni distribué"}. ` +
+        (solde >= 0 ? `Il reste ${M(solde)} M : l'entreprise s'autofinance et se désendette ou accumule de la trésorerie.`
+          : `Il manque ${M(-solde)} M, financés par l'endettement ou la trésorerie : ${-solde > cfo * 0.3 ? "un rythme qui ne peut pas durer indéfiniment." : "un écart modéré."}`)
+      : `Sur ${per}, l'exploitation n'a pas dégagé de trésorerie : la croissance et les distributions sont financées par la dette ou le capital.`;
+    const body = `<p class="st-v">${txt}</p><div class="tablewrap"><table class="stmt"><tbody>
+      ${row("Flux de trésorerie d'exploitation", cfo, true, false)}
+      ${row("− investissements industriels", -capex)}
+      ${row("= flux disponible", fcf, true, false)}
+      ${row("− acquisitions", -acq)}
+      ${row("− dividendes", -div)}
+      ${row("− rachats d'actions", -bb)}
+      ${row("+ augmentations de capital", iss)}
+      ${row("= solde (− : financé par la dette ou la trésorerie)", solde, true, false)}
+      ${ok(dnd) ? `<tr><td class="l">Pour mémoire : variation de la dette nette publiée</td><td>${M(dnd)}</td></tr>` : ""}
+    </tbody></table></div>`;
+    return card(`Flux cumulés ${per}`, `M ${c.cur}`, body,
+      "Le Vernimmen recommande de lire les flux sur plusieurs années : un exercice isolé peut tromper (gros investissement, acquisition, variation ponctuelle du BFR). " +
+      "L'écart entre le solde et la variation de dette nette publiée vient des effets de change, de périmètre, des dettes de location et des postes non publiés.");
+  }
+
+  // Scénario de crise : que deviennent la dette et la couverture des intérêts si l'EBE chute ?
+  // Le résultat d'exploitation perd le même montant (les amortissements ne baissent pas).
+  function crisis(c, f) {
+    if (!ok(f.ebitda) || f.ebitda <= 0 || !ok(f.netDebt)) return "";
+    const pct = ok(params.crise) && params.crise > 0 && params.crise < 100 ? params.crise : 30;
+    const e2 = f.ebitda * (1 - pct / 100), drop = f.ebitda - e2;
+    const ebit2 = ok(f.ebit) ? f.ebit - drop : null;
+    const nd2 = f.netDebt <= 0 ? null : f.netDebt / e2;
+    const cov2 = ok(ebit2) && ok(f.interest) && f.interest > 0 ? ebit2 / f.interest : null;
+    const s = f.netDebt <= 0 ? "green"
+      : (nd2 <= 3.5 && (!ok(cov2) || cov2 >= 2)) ? "green" : (nd2 <= 5 && (!ok(cov2) || cov2 >= 1)) ? "orange" : "red";
+    const txt = f.netDebt <= 0 ? `Trésorerie nette : même avec un EBE en baisse de ${pct} %, aucune dette à rembourser.`
+      : s === "green" ? "Résiste : même dans ce scénario, la dette reste remboursable."
+        : s === "orange" ? "Tendu : la dette deviendrait lourde, les prêteurs surveilleraient les covenants."
+          : "Fragile : dans ce scénario, la dette ne serait plus soutenable sans renégociation ou augmentation de capital.";
+    return card("Scénario de crise", "", `<div class="kpis">
+        ${kpi("Baisse de l'EBE", `<input class="param" type="number" step="5" min="5" max="90" data-param="crise" value="${pct}"> %`)}
+        ${kpi(`EBE après choc (M ${esc(c.cur)})`, M(e2), `<small class="bench">au lieu de ${M(f.ebitda)}</small>`)}
+        ${kpi("Dette nette / EBE", f.netDebt <= 0 ? "trésorerie nette" : X(nd2), `<small class="bench">aujourd'hui ${f.netDebt <= 0 ? "trésorerie nette" : X(f.ndEbitda)} ; repère ≤ 3×</small>`)}
+        ${kpi("Couverture des intérêts", X(cov2), `<small class="bench">aujourd'hui ${X(f.coverage)} ; repère ≥ 3×</small>`)}
+      </div><p class="checks-one">${light(s)} <b>${txt}</b></p>`,
+      "Test de résistance des prêteurs : l'EBE baisse, les amortissements et les frais financiers restent. Une crise sectorielle coûte souvent 20 à 40 % d'EBE.");
   }
 
   // ---------- Étape 4 : la rentabilité ----------
@@ -933,6 +997,7 @@ const Analyse = (() => {
     return (relCache[i] = a.length >= 50 ? a[a.length >> 1] : null);
   }
   function marketVerdict(c, f, i, st) {
+    if (c.off) return ["grey", `Retirée de la cote (dernière séance le ${new Date(c.off).toLocaleDateString("fr-FR")}) : il n'y a plus de prix de marché.`];
     if (!ok(f.mcap)) return ["grey", "Pas de cours de Bourse disponible pour cette société : la question reste ouverte."];
     const fv = fairValue(c, f, i, st);
     const vals = [fv.sector, fv.dcf].filter(ok);
@@ -950,15 +1015,15 @@ const Analyse = (() => {
     const place = ok(med) && ok(rel) && ok(f.spread) && f.spread >= 0 ? ` Elle cote ${X(rel)} son multiple justifié, contre ${X(med)} pour la médiane de la place.` : "";
     if (f.spread >= 0 && ok(rel)) {
       const r = rel / (med || 1.8);
-      if (r < 0.6) { s = "green"; head = "<b>Prix raisonnable :</b> elle crée de la valeur et le marché la paie nettement moins cher que les autres sociétés rentables."; }
-      else if (r > 1.5) { s = "red"; head = "<b>Prix élevé :</b> le marché paie sa rentabilité bien plus cher que la moyenne ; il parie sur une forte croissance."; }
+      if (r < 0.6) { s = "green"; head = "<b>Prix sans exigence particulière :</b> elle crée de la valeur et le marché la paie nettement moins cher que les autres sociétés rentables."; }
+      else if (r > 1.5) { s = "red"; head = "<b>Prix exigeant :</b> le marché paie sa rentabilité bien plus cher que la moyenne ; il parie sur une forte croissance, souvent déçue (sur le banc d'essai, près de 2 sociétés sur 3 dans ce cas ont fait moins bien que la moyenne l'année suivante)."; }
       else { s = "orange"; head = "<b>Prix dans la norme</b> de la place pour la valeur qu'elle crée."; }
-    } else if (f.vae > 1) { s = "red"; head = "<b>Prix élevé :</b> elle ne couvre pas son coût du capital et le marché la paie pourtant plus que ses capitaux employés ; il parie sur un redressement."; }
+    } else if (f.vae > 1) { s = "red"; head = "<b>Prix exigeant :</b> elle ne couvre pas son coût du capital et le marché la paie pourtant plus que ses capitaux employés ; il parie sur un redressement."; }
     else { s = "orange"; head = "<b>Prix bas mais cohérent :</b> elle détruit de la valeur, le marché la paie moins que ses capitaux employés."; }
     // Confirmation par le PER : un PER très éloigné du secteur tempère le feu d'un cran.
     let conf = "";
     const plain = (h) => h.replace(/^<b>[^<]*<\/b>\s*/, "");
-    if (s === "green" && (ok(f.ni) && f.ni <= 0 || ok(perRel) && perRel > 1.2)) { s = "orange"; head = "<b>Signaux partagés :</b> " + plain(head); conf = " Mais le PER, nettement au-dessus du secteur, ne confirme pas."; }
+    if (s === "green" && !(ok(f.ni) && f.ni > 0 && ok(perRel) && perRel < 1)) { s = "orange"; head = "<b>Signaux partagés :</b> " + plain(head); conf = ok(perRel) && f.ni > 0 ? " Mais le PER, au-dessus du secteur, ne confirme pas." : " Mais pas de PER exploitable (perte ou secteur trop petit) pour le confirmer."; }
     else if (s === "red" && ok(perRel) && perRel < 0.7) { s = "orange"; head = "<b>Signaux partagés :</b> " + plain(head); conf = " Mais le PER, nettement sous le secteur, tempère ce jugement."; }
     else if (ok(perRel)) conf = perRel < 0.8 ? " Le PER, sous le secteur, va dans le même sens." : perRel > 1.2 ? " Le PER est au-dessus du secteur." : "";
     return [s, `${head} ${obs}${per}.${place}${conf}${info}`];
@@ -1379,12 +1444,21 @@ const Analyse = (() => {
   // Cours de Bourse en tête de fiche : dernier cours, performances, capitalisation, et courbe mensuelle
   // (cours ajustés des dividendes, data/histo.json : CAC 40 et S&P 500 pour l'instant).
   function priceBlock(c, f) {
+    const s = state.histo && state.histo[c.id];
+    const all = s ? s.m.filter((x) => ok(x[1]) && x[1] > 0) : [];
+    // Série qui s'arrête plus de 4 mois avant aujourd'hui : société retirée de la cote (OPA, radiation).
+    const now = new Date(), lim = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+    const ago = (ym) => (Number(lim.slice(0, 4)) - Number(ym.slice(0, 4))) * 12 + Number(lim.slice(5)) - Number(ym.slice(5));
+    const ended = c.off || (all.length && ago(all[all.length - 1][0]) > 4 ? all[all.length - 1][0] : null);
+    if (ended) {
+      const when = /^\d{4}-\d{2}-\d{2}$/.test(ended) ? new Date(ended).toLocaleDateString("fr-FR") : `${ended.slice(5)}/${ended.slice(0, 4)}`;
+      return `<div class="pxb off"><b>Retirée de la cote</b> : dernière séance ${/\//.test(when) && when.length > 7 ? "le " : "en "}${when}.
+        Le dernier cours ne reflète plus une valeur de marché : les verdicts de prix sont neutralisés, l'analyse financière reste valable.</div>`;
+    }
     if (!c.px || !c.px[0]) return "";
     const sym = c.c === "US" ? "$" : "€";
     const fmtPx = (v) => (v >= 1000 ? nf0.format(v) : nf1.format(v)) + " " + sym;
     const pd = state.meta.price_date && state.meta.price_date[c.c];
-    const s = state.histo && state.histo[c.id];
-    const all = s ? s.m.filter((x) => ok(x[1]) && x[1] > 0) : [];
     const perf5 = all.length > 60 ? all[all.length - 1][1] / all[all.length - 61][1] - 1 : null;
     const m = all.slice(-121);   // dix ans au plus sur la courbe
     const at = (k) => (m.length > k ? m[m.length - 1 - k][1] : null);
@@ -1491,10 +1565,12 @@ const Analyse = (() => {
     <p><b>Puis, pour une société cotée, une seconde question : si elle crée de la valeur, le marché la paie-t-il déjà ?</b>
     Sa valeur d'entreprise devrait dépasser ses capitaux employés (sans croissance, VE / capitaux employés ≈ ROCE / CMPC). On compare
     le multiple observé à ce multiple justifié, puis ce rapport à celui de la médiane de la place (même les sociétés les plus
-    rentables cotent au-dessus, le marché payant une croissance future) : quart le moins cher en vert, quart le plus cher en rouge.
-    Le PER face au secteur confirme ou tempère d'un cran. L'actualisation des flux n'est donnée qu'à titre d'information :
-    sur le banc d'essai historique (20 sociétés du CAC 40, 2021–2026), elle n'annonçait pas la performance qui suivait, alors que
-    le multiple observé rapporté au multiple justifié et le PER l'annonçaient en partie.</p>
+    rentables cotent au-dessus, le marché payant une croissance future). Vert, « prix sans exigence particulière » : nettement sous
+    la médiane, avec un PER sous celui du secteur ; rouge, « prix exigeant » : nettement au-dessus. Le PER très éloigné du secteur tempère
+    le rouge d'un cran. Ce n'est pas une prévision : sur le banc d'essai (S&P 500 et sociétés françaises, exercices 2020 à 2025, environ
+    3 500 observations), les sociétés en rouge ont fait moins bien que la moyenne l'année suivante dans près de 2 cas sur 3 aux États-Unis,
+    avec de rares très gros gagnants ; en France, le vert a battu la moyenne dans 58 % des cas. L'actualisation des flux n'est donnée
+    qu'à titre d'information : elle n'annonçait pas la performance qui suivait.</p>
     <p class="note">Formules alignées sur les fiches de synthèse du cours ICCF (HEC Paris / First Finance) : rentabilité économique
     = résultat d'exploitation × (1 − IS) / capitaux employés moyens (capitaux propres + dette nette, moyenne ouverture–clôture) ;
     dette nette = dettes financières + dettes de location (IFRS 16) − trésorerie − placements à court terme ; effet de levier avec un coût de la dette <b>après impôt</b>.</p>
@@ -1556,7 +1632,19 @@ const Analyse = (() => {
   // Pour le portefeuille : verdict de marché et valeur estimée des capitaux propres.
   function market(c, i) {
     const f = figures(c, i), st = sectorStats(c.s, i);
-    return { f, mv: marketVerdict(c, f, i, st), fv: fairValue(c, f, i, st) };
+    return { f, mv: marketVerdict(c, f, i, st), fv: fairValue(c, f, i, st), perMed: st.per && st.per.sorted.length >= 5 ? st.per.median : null };
+  }
+
+  // Résumé d'une société pour la comparaison côte à côte : mêmes feux et chiffres clés que le tableau de synthèse.
+  function summary(c, i) {
+    const f = figures(c, i), st = sectorStats(c.s, i);
+    const V = verdicts(c, f, i, st), mv = marketVerdict(c, f, i, st);
+    const T = tileData(c, f, i, st, V, mv);
+    const sv = { A: V.val, P: V.solv, "€": mv };
+    V.rows.forEach(([n, , s2, t]) => (sv[n] = [s2, t]));
+    const rows = ["A", "P", 1, 2, 3, 4, "€"].map((n) => ({ n, title: T[n].title, s: sv[n][0] || "grey", short: shortVerdict(n, sv[n][0], sv[n][1]),
+      full: sv[n][1].replace(/<[^>]+>/g, ""), big: T[n].big, sub: T[n].sub }));
+    return { f, rows };
   }
   // Verdicts d'un exercice (feux seulement) : banc d'essai historique.
   function verdictsAt(c, i) {
@@ -1565,5 +1653,5 @@ const Analyse = (() => {
     V.rows.forEach(([n, , s]) => (o[n] = s));
     return o;
   }
-  return { render, verdictsAt, figures: (c, i) => figures(c, i), piotroski, sectorMedians, stepColors, market, spark, miniBars, methodHtml: METHOD_HTML, params, setParam, setFlag, marketK };
+  return { render, summary, verdictsAt, figures: (c, i) => figures(c, i), piotroski, sectorMedians, stepColors, market, spark, miniBars, methodHtml: METHOD_HTML, params, setParam, setFlag, marketK };
 })();
