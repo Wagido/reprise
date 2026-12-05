@@ -8,11 +8,11 @@ intéressé par la reprise d'entreprise et le stock picking.
 ## Deux espaces
 - **Investir** (sociétés cotées) : Vue générale (`tdb.js` : partie 1 analyse financière, 2 graphiques par étape ;
   partie 2 marché ; sélecteur Entreprises | Secteurs ; tableau des médianes par secteur en bas — les anciens onglets
-  Secteurs et Ratios y sont fondus), Analyse (tableau + fiche à droite, étoiles ★, filtre Stratégie, suggestion automatique dans la recherche), Mon portefeuille (`picking.js` : valeurs ★, quantités, plus-values, verdicts, idées par stratégie), Banc d'essai (`banc.js` :
+  Secteurs et Ratios y sont fondus), Repérer et décider (tableau + fiche à droite avec bloc Décision : verdict, qualité, prix vs secteur/cote/historique, croissance implicite, comparables, fiabilité, étoiles ★, filtre Stratégie, suggestion automatique dans la recherche), Suivre (`picking.js` : « Depuis ta dernière visite », valeurs ★, quantités, plus-values, verdicts, idées par stratégie). Banc d'essai (`banc.js`, désormais dans l'espace Méthode :
   l'analyse de l'outil face au consensus des analystes, CAC 40 ; consensus relevé à la main dans `consensus.json`).
   Style d'origine (en-tête aéré, filtres visibles), mode clair par défaut, plus de service worker.
 - **Reprendre** (PME françaises 2–50 M€), même logique : Vue générale PME (4 nuages, verdicts, `TDB.panel`
-  réutilisé, sélecteur Entreprises | Activités), Carte et analyse (Leaflet Plan IGN + tableau + fiche à droite), Simulateur LBO de repreneur.
+  réutilisé, sélecteur Entreprises | Activités), Cibles et décision (Leaflet, bloc Décision PME : multiple décomposé Argos × secteur × taille × facteurs qualitatifs Plan IGN + tableau + fiche à droite), Simulateur LBO de repreneur.
 - **Méthode** : texte du plan en 4 étapes (`Analyse.methodHtml`).
 
 ## Fichiers
@@ -44,5 +44,5 @@ intéressé par la reprise d'entreprise et le stock picking.
   valeur indicative et LBO (ans), bouton « Simuler la reprise » en tête de fiche.
 
 ## Idées en attente
-- Retraitements retraites et IFRS 16 plus fins ; page « Quoi de neuf » sur les valeurs ★.
+- Retraitements retraites et IFRS 16 plus fins .
 - Japon (EDINET, clé à demander), comparables cotés par sous-secteur.

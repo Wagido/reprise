@@ -490,6 +490,87 @@ const PME = (() => {
   const perCo = {};   // saisies propres à une société (trésorerie, retraitements, dettes), le temps de la session
   try { Object.assign(params, JSON.parse(localStorage.getItem("reprise.pmeParams") || "{}")); } catch (e) { /* ignoré */ }
 
+
+  // ---------- Page Décision : combien la payer, puis-je la financer, quels risques ? ----------
+  // Facteurs qualitatifs saisis par l'utilisateur (gardés dans le navigateur, par SIREN) : ils ajustent le multiple.
+  function qualOf(siren) {
+    try { return (JSON.parse(localStorage.getItem("reprise.pmeQual") || "{}"))[siren] || {}; } catch (e) { return {}; }
+  }
+  function saveQual(siren, pc) {
+    try {
+      const all = JSON.parse(localStorage.getItem("reprise.pmeQual") || "{}");
+      all[siren] = { dep: pc.dep || "", client: pc.client ?? null, rec: pc.rec ?? null, remu: pc.remu ?? null };
+      localStorage.setItem("reprise.pmeQual", JSON.stringify(all));
+    } catch (e) { /* ignoré */ }
+  }
+  // Repères des praticiens : dépendance au dirigeant −10 à −20 % ; un client > 30 % du CA −10 %, > 50 % −20 % ;
+  // CA récurrent (contrats pluriannuels, abonnements) +5 à +15 %.
+  function qualFactors(pc) {
+    const parts = [];
+    const dep = { faible: 1, moyenne: 0.9, forte: 0.8 }[pc.dep];
+    if (dep) parts.push([dep, `dépendance au dirigeant ${pc.dep}`]);
+    if (ok(pc.client)) parts.push([pc.client > 50 ? 0.8 : pc.client > 30 ? 0.9 : 1, `premier client ${nf0.format(pc.client)} % du CA`]);
+    if (ok(pc.rec)) parts.push([pc.rec >= 70 ? 1.15 : pc.rec >= 40 ? 1.05 : 1, `CA récurrent ${nf0.format(pc.rec)} %`]);
+    return { f: parts.reduce((a, [x]) => a * x, 1), parts };
+  }
+  function decision(o, ss, d) {
+    const { ref, qf, mult, multAuto, pc, ebeR, dettes, ev, titres, caf, years, v1, v2, v3, vA, vR } = d;
+    const fx = (v) => nf1.format(v).replace(/,0$/, "");
+    // 1. Le multiple, décomposé
+    const chain = ref ? [`${fx(ARGOS.m)} <small>Argos Index</small>`, `${nf1.format(ref.sf)} <small>secteur</small>`, `${nf1.format(ref.zf)} <small>taille</small>`]
+      .concat(qf.parts.map(([x, l]) => `${nf1.format(x)} <small>${esc(l)}</small>`)) : ["5 <small>par défaut</small>"];
+    const sel = (k, opts) => `<select data-cparam="${k}">${opts.map(([v, l]) => `<option value="${v}"${(pc[k] || "") === v ? " selected" : ""}>${l}</option>`).join("")}</select>`;
+    const num = (k, ph) => `<input class="param" type="number" step="5" min="0" max="100" data-cparam="${k}" value="${pc[k] ?? ""}" placeholder="${ph}">`;
+    const multRow = `<div class="dz-r"><span class="dz-k">Le multiple</span><div>
+        <p class="dz-f">${chain.join(" × ")} = <b>${nf1.format(multAuto)}×</b>${pc.multUser ? ` · <b>${nf1.format(mult)}×</b> saisi à la main` : ""}</p>
+        <div class="dz-q">
+          <label>Dépendance au dirigeant ${sel("dep", [["", "à renseigner"], ["faible", "faible"], ["moyenne", "moyenne (−10 %)"], ["forte", "forte (−20 %)"]])}</label>
+          <label>Premier client ${num("client", "?")} % du CA</label>
+          <label>CA récurrent ${num("rec", "?")} %</label>
+        </div>
+        <p class="note">Argos Index : multiple médian des rachats de sociétés non cotées de la zone euro (${ARGOS.date}) ; secteur : écart des sociétés cotées du secteur, atténué ; taille : décote des petites entreprises (0,5 sous 2 M€ de CA à 0,85 entre 15 et 50 M€). Un client au-delà de 30 % du CA coûte 10 %, au-delà de 50 % 20 % ; un CA récurrent à 70 % ou plus vaut 15 % de plus.</p></div></div>`;
+    // 2. Le prix : la formule d'Olivier
+    const priceRow = `<div class="dz-r"><span class="dz-k">Le prix</span><div>
+        <p class="dz-f">${nf1.format(mult)} × ${K(ebeR)} <small>EBE retraité</small> + ${ok(pc.treso) ? K(pc.treso) : "<i>trésorerie à saisir</i>"} <small>trésorerie</small> − ${K(dettes)} <small>dettes</small> = <b>${ok(titres) ? K(titres) : "—"}</b> <small>pour les titres</small></p>
+        <p class="dz-s">Valeur de l'outil (multiple × EBE) : ${K(ev)}. ${ok(pc.treso) ? "" : "La trésorerie n'est pas dans la base publique : la saisir ci-dessous (bilan, disponibilités et placements)."}
+          EBE retraité : ${K(o.ebe)} publié${pc.ci ? ` + ${K(pc.ci)} de crédit d'impôt` : ""}${pc.inter ? ` + ${K(pc.inter)} d'intéressement` : ""}${pc.remu ? ` − ${K(pc.remu)} pour payer un dirigeant au prix du marché` : ""}.
+          <label class="dz-in">Trésorerie au bilan <input class="param" type="number" step="10" data-cparam="treso" value="${pc.treso ?? ""}" placeholder="?"> k€</label>
+          <label class="dz-in">Surcoût d'un dirigeant salarié au prix du marché <input class="param" type="number" step="10" data-cparam="remu" value="${pc.remu ?? ""}" placeholder="0"> k€</label></p></div></div>`;
+    // 3. Le montage : peut-on le financer ?
+    const detteMax = ok(caf) && caf > 0 ? caf * 0.7 * 7 : null;      // remboursable en 7 ans avec 70 % de la CAF
+    const prixMax = ok(detteMax) ? detteMax / 0.7 : null;             // avec 30 % d'apport
+    const lboRow = `<div class="dz-r"><span class="dz-k">Le montage</span><div>
+        <p class="dz-f">${ok(years) ? `${light(years <= 7 ? "green" : years <= 10 ? "orange" : "red")} Dette d'acquisition de ${nf1.format(params.lev)}× l'EBE remboursée en <b>${nf1.format(years)} ans</b>` : `${light("red")} Montage non calculable (CAF nulle ou négative)`}</p>
+        <p class="dz-s">${ok(prixMax) ? `Prix maximal finançable ≈ <b>${K(prixMax)}</b> (valeur de l'outil) : dette remboursable en 7 ans avec 70 % de la CAF (${K(detteMax)}), plus 30 % d'apport. ${ok(ev) ? (ev <= prixMax ? "Le prix estimé est finançable." : `Le prix estimé le dépasse de ${K(ev - prixMax)} : négocier, ou apporter davantage.`) : ""}` : ""}
+          <button class="chip tab" data-tolbo aria-pressed="true">Simuler la reprise →</button></p></div></div>`;
+    // 4. Risques et questions au cédant
+    const qs = [];
+    if (ok(o.g) && o.g < -0.02) qs.push(["red", `CA en recul de ${pct(-o.g, true)} par an : pourquoi ? Quel carnet de commandes ?`]);
+    const meMed = ss.med("me");
+    if (ok(o.me) && ok(meMed) && o.me < meMed) qs.push(["orange", `Marge d'EBE ${P1(o.me)}, sous les PME comparables (${P1(meMed)}) : prix, coûts, sous-activité ?`]);
+    const bfrMed = ss.med("bfrj");
+    if (ok(o.bfrj) && ok(bfrMed) && o.bfrj > bfrMed * 1.3) qs.push(["orange", `BFR de ${J(o.bfrj)} de CA, élevé : délais de paiement des clients, stocks dormants ?`]);
+    if (ok(o.vet) && o.vet < 35) qs.push(["orange", `Outil usé (immobilisations nettes à ${P1(o.vet)} du brut) : quels investissements à prévoir ?`]);
+    if (v3 === "red" || v3 === "orange") qs.push([v3, "Endettement à détailler : échéancier, garanties, crédit-bail, comptes courants d'associés."]);
+    if (!pc.dep) qs.push(["grey", "Le dirigeant est-il remplaçable ? Qui détient la relation client et le savoir-faire ?"]);
+    if (!ok(pc.client)) qs.push(["grey", "Quelle part du CA fait le premier client ? Les cinq premiers ?"]);
+    if (!ok(pc.treso)) qs.push(["grey", "Trésorerie au bilan, et trésorerie nécessaire au fonctionnement (creux du mois) ?"]);
+    qs.push(["grey", "Rémunération du dirigeant et loyer des murs : au prix du marché ?"]);
+    const riskRow = `<div class="dz-r"><span class="dz-k">Risques et questions au cédant</span><div><ul class="dz-l">${qs.slice(0, 6).map(([s, t]) => `<li>${light(s)}${t}</li>`).join("")}</ul></div></div>`;
+    // 5. Verdict
+    const bad = [], good = [];
+    (vA === "green" ? good : vA === "red" ? bad : []).push(vA === "green" ? "rentable" : "pas rentable");
+    (v3 === "green" ? good : v3 === "red" ? bad : []).push(v3 === "green" ? "peu endettée" : "trop endettée");
+    (v1 === "green" ? good : v1 === "red" ? bad : []).push(v1 === "green" ? "marges solides" : "marges faibles ou en recul");
+    (vR === "green" ? good : vR === "red" ? bad : []).push(vR === "green" ? "reprise finançable" : "reprise difficile à financer");
+    if (v2 === "red") bad.push("investissements lourds à prévoir");
+    const verdict = !ok(ev) || bad.length >= 2 || vR === "red" ? ["red", "À éviter"] : bad.length === 0 && good.length >= 3 ? ["green", "À creuser"] : ["orange", "À surveiller"];
+    const why = (verdict[0] === "red" ? bad.concat(good) : good.concat(bad)).slice(0, 3);
+    const verdictRow = `<div class="dz-r dz-v ${verdict[0]}"><span class="dz-k">Verdict</span><div><p class="dz-f">${light(verdict[0])} <b>${verdict[1]}</b>${why.length ? ` : ${why.join(", ")}.` : "."}</p></div></div>`;
+    return `<div class="decision"><h3 class="dz-h">Décision <small>— combien la payer, puis-je la financer, quels risques ?</small></h3>${verdictRow}${multRow}${priceRow}${lboRow}${riskRow}
+      <p class="note">Ordre de grandeur, sur les comptes publics : à confirmer avec les comptes complets, un expert-comptable et les garanties du contrat de cession.</p></div>`;
+  }
+
   function openPme(o) {
     const ss = sectionStats(o);
     const caf = ok(o.cafca) ? o.cafca / 100 * o.ca : null;           // k€
@@ -506,9 +587,11 @@ const PME = (() => {
     const rcaiK = ok(o.rcai) && ok(o.ca) ? o.rcai / 100 * o.ca : null;
     const ciEst = ok(rcaiK) && ok(o.rn) && o.rn > rcaiK ? Math.round(o.rn - rcaiK) : 0;
     const ref = multRef(o);
-    const pc = perCo[o.siren] || (perCo[o.siren] = { ci: ciEst, inter: 0, treso: null, dettes: debt, mult: ref ? ref.m : 5 });
-    const mult = pc.mult;
-    const ebeR = ok(o.ebe) ? o.ebe + (pc.ci || 0) + (pc.inter || 0) : null;
+    const pc = perCo[o.siren] || (perCo[o.siren] = { ci: ciEst, inter: 0, treso: null, dettes: debt, mult: null, multUser: false, ...qualOf(o.siren) });
+    const qf = qualFactors(pc);
+    const multAuto = Math.round((ref ? ref.m : 5) * qf.f * 10) / 10;
+    const mult = pc.multUser && ok(pc.mult) ? pc.mult : multAuto;
+    const ebeR = ok(o.ebe) ? o.ebe + (pc.ci || 0) + (pc.inter || 0) - (pc.remu || 0) : null;
     const dettes = ok(pc.dettes) ? pc.dettes : 0;
     const ev = ok(ebeR) && ebeR > 0 ? mult * ebeR : null;
     const titres = ok(ev) ? ev - dettes + (ok(pc.treso) ? pc.treso : 0) : null;
@@ -527,8 +610,7 @@ const PME = (() => {
       <h2>${esc(o.n)}</h2>
       <p class="meta">${esc(o.com || "")} (${esc(o.dep || "")}) · NAF ${esc(o.naf || "")} — ${esc(data.meta.sections[o.sec] || "")} · effectif ${esc(o.eff || "—")} · créée en ${esc(o.cr || "—")} · exercice ${o.y}
         · SIREN ${esc(o.siren)} · <a href="https://annuaire-entreprises.data.gouv.fr/entreprise/${esc(o.siren)}" target="_blank" rel="noopener">fiche officielle</a></p>
-      <p class="lbo-top">${ok(years) ? `${light(years <= 7 ? "green" : years <= 10 ? "orange" : "red")} Montage indicatif : dette d'acquisition de ${nf1.format(params.lev)}× l'EBE remboursée en ${nf1.format(years)} ans` : "Montage LBO non calculable"}
-        <button class="chip tab" data-tolbo aria-pressed="true">Simuler la reprise →</button></p>
+      ${decision(o, ss, { ref, qf, mult, multAuto, pc, ebeR, dettes, ev, titres, caf, years, v1, v2, v3, vA, vR })}
       ${cubes(o, ss, { ...curV, titres: ok(titres) ? `${K(titres)}` : "—", titresSub: ok(titres) ? `titres${ok(pc.treso) ? "" : " hors trésorerie"} · ${nf1.format(mult)}× ${gloss("EBE retraité")}` : "EBE retraité négatif", years })}
       <h3 class="part"><span class="part-n">1</span> L'analyse financière <small>— deux questions, puis les 4 étapes ; cliquer une ligne pour le détail</small></h3>
       ${step("A", "Actionnaire : l'entreprise crée-t-elle de la valeur ?", "", `<div class="card"><h3>Rentabilité : ce que publie la base</h3><div class="kpis">
@@ -606,7 +688,8 @@ const PME = (() => {
       if (!k && !ck) return;
       const raw = String(e.target.value).trim().replace(",", ".");
       const v = Number(raw);
-      if (ck === "mult") pc.mult = Number.isFinite(v) && v > 0 && raw !== "" ? v : (ref ? ref.m : 5);
+      if (ck === "mult") { pc.multUser = Number.isFinite(v) && v > 0 && raw !== ""; pc.mult = pc.multUser ? v : null; }
+      else if (["dep", "client", "rec", "remu"].includes(ck)) { pc[ck] = ck === "dep" ? e.target.value : raw === "" ? null : Number.isFinite(v) ? v : null; saveQual(o.siren, pc); }
       else if (ck) pc[ck] = raw === "" ? (ck === "treso" || ck === "dettes" ? null : 0) : Number.isFinite(v) ? v : pc[ck];
       else if (Number.isFinite(v) && v > 0) params[k] = v;
       try { localStorage.setItem("reprise.pmeParams", JSON.stringify(params)); } catch (err) { /* ignoré */ }

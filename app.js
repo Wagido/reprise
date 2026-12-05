@@ -798,6 +798,8 @@ function openDetail(c, yearIdx, tab) {
       if (state.view === "list") renderList(); else if (state.view === "pick") Picking.render();
       return;
     }
+    const pr = e.target.closest("tr[data-peer]");
+    if (pr) { const d = state.companies.find((x) => x.id === pr.dataset.peer); if (d) openDetail(d); return; }
     const cb = e.target.closest("[data-open]");
     if (cb) {
       const d = $("detailBody").querySelector(`details[data-n="${cb.dataset.open}"]`);
@@ -999,7 +1001,7 @@ function onFilter() {
   timer = setTimeout(() => { state.shown = PAGE; render(); }, 150);
 }
 
-const SPACE_OF = { banc: "invest", list: "invest", pick: "invest", nuages: "invest", tdb: "invest", sectors: "invest", compare: "invest", pme: "reprise", ptdb: "reprise", lbo: "reprise", help: "method" };
+const SPACE_OF = { banc: "method", list: "invest", pick: "invest", nuages: "invest", tdb: "invest", sectors: "invest", compare: "invest", pme: "reprise", ptdb: "reprise", lbo: "reprise", help: "method" };
 const lastView = { invest: "tdb", reprise: "ptdb", method: "help" };
 // Sur grand écran, l'onglet Analyse garde la fiche ouverte à droite (méthode tant qu'aucune société n'est choisie).
 const splitMode = () => (state.view === "list" || state.view === "pme") && window.innerWidth >= 880;

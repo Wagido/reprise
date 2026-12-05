@@ -526,7 +526,7 @@ const Analyse = (() => {
     const vals = Object.fromEntries(BENCH.map((k) => [k, []]));
     let n = 0;
     for (const c of state.companies) {
-      if (c.s !== sector) continue;
+      if (sector === "*" ? c.s === "finance" : c.s !== sector) continue;   // « * » : toute la cote hors finance
       const f = figures(c, i);
       if (!ok(f.rev) || f.rev <= 0) continue;
       n++;
@@ -1030,12 +1030,10 @@ const Analyse = (() => {
   }
   // Historique des valorisations : cours de clôture de chaque exercice (data/histo.json) × nombre d'actions
   // de l'exercice (résultat net / BPA), puis les mêmes ratios que pour l'exercice courant.
-  function valHistory(c) {
+  function valRows(c) {
     const H = state.histo;
-    if (!H) return "";
-    const s = H[c.id];
-    if (!s || !c.px || !c.px[1]) return `<p class="note">Historique des valorisations : pas encore de série de cours pour cette société
-      (disponible pour 20 sociétés du CAC 40 ; le S&P 500 arrive au fil de la collecte).</p>`;
+    const s = H && H[c.id];
+    if (!s || !c.px || !c.px[1]) return null;
     const ys = state.meta.years, keep = c.px.slice();
     const fyEnd = Object.values(c.fy || {}).pop();
     const mm = fyEnd ? fyEnd.slice(5, 7) : "12";
@@ -1052,6 +1050,13 @@ const Analyse = (() => {
       rows.push({ y, mcap: g.mcap, per: g.per, evx: g.evEbitda, vae: g.vae, th: g.vaeTh });
     });
     c.px = keep;
+    return { rows, mm };
+  }
+  function valHistory(c) {
+    if (!state.histo) return "";
+    const vr = valRows(c);
+    if (!vr) return `<p class="note">Historique des valorisations : pas encore de série de cours pour cette société.</p>`;
+    const { rows, mm } = vr;
     if (rows.length < 2) return "";
     const td = (v, fmt) => `<td>${ok(v) ? fmt(v) : "—"}</td>`;
     const pts = rows.filter((r) => ok(r.vae));
@@ -1500,6 +1505,169 @@ const Analyse = (() => {
     return `<div class="pxb">${head}${svg}<p class="px-note">Fin de mois, ${m[0][0].slice(0, 4)}–${m[m.length - 1][0].slice(0, 4)}, cours ajustés des dividendes et divisions (performances dividendes réinvestis).</p></div>`;
   }
 
+
+  // ---------- Page Décision (sociétés cotées) : faut-il l'acheter ? ----------
+  // Ce que voit un analyste sur un terminal : la société face à ses pairs (tableau des comparables), sa place
+  // sur toute la cote (distribution des multiples), ses multiples face à leur propre historique, et la
+  // croissance que le cours suppose (actualisation des flux à l'envers).
+  const pctRank = (sorted, v) => {
+    if (!ok(v) || !sorted || sorted.length < 5) return null;
+    let k = 0; while (k < sorted.length && sorted[k] < v) k++;
+    return k / sorted.length;
+  };
+  // Croissance annuelle du flux disponible sur 10 ans que suppose la valeur d'entreprise (croissance de 2 % ensuite).
+  function impliedGrowth(c, f, i) {
+    const fl = [i, i - 1, i - 2].map((j) => (j >= 0 ? figures(c, j).fcf : null)).filter(ok);
+    if (fl.length < 2 || !ok(f.ev) || f.ev <= 0 || !ok(f.k)) return null;
+    const F = fl.reduce((a, b) => a + b, 0) / fl.length;
+    if (F <= 0) return null;
+    const k = f.k, gT = 0.02;
+    const value = (g) => { let v = 0, x = F; for (let t = 1; t <= 10; t++) { x *= 1 + g; v += x / Math.pow(1 + k, t); } return v + x * (1 + gT) / (k - gT) / Math.pow(1 + k, 10); };
+    if (k <= gT) return null;
+    let lo = -0.3, hi = 0.6;
+    if (value(lo) > f.ev) return { g: lo, below: true, F };
+    if (value(hi) < f.ev) return { g: hi, above: true, F };
+    for (let n = 0; n < 60; n++) { const m = (lo + hi) / 2; if (value(m) < f.ev) lo = m; else hi = m; }
+    return { g: (lo + hi) / 2, F };
+  }
+  // Fiabilité des données de la fiche : sauts de CA, nombre d'actions incohérent, cours ancien, postes estimés.
+  function reliability(c, f, i) {
+    const w = [];
+    const rv = state.meta.years.map((_, j) => val(c, "revenue", j, true));
+    for (let j = Math.max(1, i - 4); j <= i; j++) if (ok(rv[j]) && ok(rv[j - 1]) && rv[j - 1] > 0 && (rv[j] / rv[j - 1] > 3 || rv[j] / rv[j - 1] < 1 / 3)) { w.push(`CA multiplié ou divisé par plus de 3 entre ${state.meta.years[j - 1]} et ${state.meta.years[j]} (acquisition, cession ou erreur de donnée)`); break; }
+    const ni = val(c, "net_income", i, true), eps = val(c, "eps", i, true);
+    if (c.px && c.px[1] && ok(ni) && ok(eps) && Math.abs(eps) > 1e-6 && (ni > 0) === (eps > 0)) { const r = ni * 1e6 / eps / c.px[1]; if (r < 0.5 || r > 2) w.push("nombre d'actions incohérent entre le BPA et la capitalisation : multiples à vérifier"); }
+    const pd = state.meta.price_date && state.meta.price_date[c.c];
+    if (c.px && pd && (Date.now() - new Date(pd)) / 864e5 > 30) w.push(`cours du ${new Date(pd).toLocaleDateString("fr-FR")}, de plus d'un mois`);
+    // Postes estimés : seuls comptent ceux qui changent les verdicts (CA, résultat d'exploitation, dette).
+    const keyEst = (c.est || []).filter((k) => ["revenue", "operating_income", "debt_total", "debt_lt", "debt_st"].includes(k));
+    if (keyEst.length) w.push(`${keyEst.map((k) => ((state.meta.fields[k] || {}).label || k).toLowerCase()).join(", ")} estimé${keyEst.length > 1 ? "s" : ""} à partir d'étiquettes propres à la société`);
+    if (state.meta.years.length - 1 - i >= 2) w.push(`comptes ${state.meta.years[i]}, anciens`);
+    if (f.mcapLive === false && ok(f.mcap)) w.push("capitalisation déclarée et non calculée au dernier cours");
+    return w;
+  }
+  // Barre de distribution : quartiles de la cote (gris clair) et du secteur (gris foncé), point de la société.
+  function distRow(label, v, stS, stA, fmt, lowIsCheap = true) {
+    if (!ok(v)) return "";
+    const a = stA && stA.sorted, b = stS && stS.sorted;
+    if (!a || a.length < 20) return "";
+    const q = (arr, t) => arr[Math.min(arr.length - 1, Math.max(0, Math.floor(arr.length * t)))];
+    const lo = q(a, 0.05), hi = q(a, 0.95), W = 300;
+    const x = (u) => Math.max(0, Math.min(W, (Math.max(lo, Math.min(hi, u)) - lo) / (hi - lo || 1) * W));
+    const pA = pctRank(a, v), pS = pctRank(b, v);
+    const rank = (p) => (ok(p) ? (lowIsCheap ? `plus cher que ${nf0.format(p * 100)} %` : `plus élevé que ${nf0.format(p * 100)} %`) : "—");
+    const col = !ok(pS) ? "#9aa3ad" : lowIsCheap ? (pS > 0.75 ? "#c8402f" : pS < 0.25 ? "#1e8a4c" : "#d9922e") : (pS > 0.75 ? "#1e8a4c" : pS < 0.25 ? "#c8402f" : "#d9922e");
+    const box = (arr, y, h, cls) => (arr && arr.length >= 5 ? `<rect x="${x(q(arr, 0.25)).toFixed(1)}" y="${y}" width="${Math.max(2, x(q(arr, 0.75)) - x(q(arr, 0.25))).toFixed(1)}" height="${h}" rx="2" class="${cls}"/><line x1="${x(q(arr, 0.5)).toFixed(1)}" x2="${x(q(arr, 0.5)).toFixed(1)}" y1="${y - 2}" y2="${y + h + 2}" class="ds-med"/>` : "");
+    return `<tr><td class="l">${label}</td><td class="ds-v">${fmt(v)}</td>
+      <td class="ds-c"><svg viewBox="-6 0 ${W + 12} 26" class="ds-svg" preserveAspectRatio="none">
+        <line x1="0" x2="${W}" y1="13" y2="13" class="ds-axis"/>${box(a, 4, 18, "ds-all")}${box(b, 8, 10, "ds-sec")}
+        <circle cx="${x(v).toFixed(1)}" cy="13" r="5.5" fill="${col}" stroke="var(--panel)" stroke-width="1.5"><title>${esc(fmt(v))}</title></circle></svg></td>
+      <td class="ds-r">${rank(pS)} du secteur<br><small>${rank(pA)} de la cote</small></td></tr>`;
+  }
+  // Multiples face à leur propre historique (moyenne et écart type), comme une bande de valorisation.
+  function selfHistory(c, f) {
+    const vr = valRows(c);
+    if (!vr || vr.rows.length < 3) return "";
+    const line = (lab, key, cur) => {
+      const xs = vr.rows.map((r) => r[key]).filter((v) => ok(v) && v > 0 && v < 200);
+      if (xs.length < 3 || !ok(cur)) return "";
+      const m = xs.reduce((a, b) => a + b, 0) / xs.length, sd = Math.sqrt(xs.reduce((a, b) => a + (b - m) ** 2, 0) / xs.length);
+      const z = sd > 0 ? (cur - m) / sd : 0;
+      return `<li>${lab} ${X(cur)} pour une moyenne de ${X(m)} sur ${vr.rows[0].y}–${vr.rows[vr.rows.length - 1].y} (${X(Math.min(...xs))} à ${X(Math.max(...xs))}) :
+        <b class="${z > 1 ? "neg" : z < -1 ? "pos" : ""}">${z > 1 ? "haut de sa fourchette" : z < -1 ? "bas de sa fourchette" : "dans sa moyenne"}</b></li>`;
+    };
+    const out = line("PER", "per", f.per) + line("VE / EBE", "evx", f.evEbitda);
+    return out ? `<ul class="dz-l dz-h2">${out}</ul>` : "";
+  }
+  // Tableau des comparables : les sociétés du secteur les plus proches en taille.
+  function comps(c, f, i, stS) {
+    const ys = state.meta.years;
+    const y = ys[i], eur = (d, v) => (ok(v) ? v * (fx(d, y) || 1) : null);
+    const rev = (d, x) => eur(d, x.rev);
+    const peers = [];
+    for (const d of state.companies) {
+      if (d.s !== c.s || d.id === c.id || !d.px) continue;
+      const g = figures(d, i);
+      if (!ok(g.rev) || g.rev <= 0 || !ok(g.evEbitda)) continue;
+      g.mcapE = eur(d, g.mcap);
+      // Taille proche, et même zone de préférence (pénalité équivalant à un facteur 2 de taille).
+      peers.push({ d, g, dist: Math.abs(Math.log((rev(d, g) || 1) / (rev(c, f) || 1))) + (d.z === c.z ? 0 : 0.7) });
+    }
+    peers.sort((a, b) => a.dist - b.dist);
+    const sel = peers.slice(0, 7);
+    const fE = { ...f, mcapE: eur(c, f.mcap) };
+    if (sel.length < 3) return "";
+    const td = (v, fm) => `<td>${ok(v) ? fm(v) : "—"}</td>`;
+    const row = (n, g, cls, id) => `<tr class="${cls}"${id ? ` data-peer="${esc(id)}"` : ""}><td class="l">${n}</td>${td(g.mcapE, M)}${td(g.per, X)}${td(g.evEbitda, X)}${td(g.growth, P)}${td(g.ebitdaMargin, P)}${td(g.roce, P)}${td(g.divYield, P)}</tr>`;
+    const med = (k) => stS[k] && stS[k].median;
+    return `<div class="tablewrap"><table class="stmt comps"><thead><tr><th class="l">Comparables : même secteur, taille proche</th><th>Capi. (M€)</th><th>PER</th><th>VE / EBE</th><th>Croiss.</th><th>Marge EBE</th><th>ROCE</th><th>Rdt</th></tr></thead><tbody>
+      ${row(`<b>${esc(c.n)}</b>`, fE, "me")}
+      ${sel.map(({ d, g }) => row(`${esc(d.n)}<span class="flag">${d.c}</span>`, g, "", d.id)).join("")}
+      <tr class="medr"><td class="l">Médiane du secteur (${stS.n} sociétés)</td><td>—</td>${td(med("per"), X)}${td(med("evEbitda"), X)}${td(med("growth"), P)}${td(med("ebitdaMargin"), P)}${td(med("roce"), P)}${td(med("divYield"), P)}</tr>
+    </tbody></table></div>`;
+  }
+  function decisionListed(c, f, i, st, V, mv) {
+    const stA = sectorStats("*", i);
+    const ig = c.off ? null : impliedGrowth(c, f, i);
+    const histG = f.growth;
+    const crisisS = (() => { if (!ok(f.ebitda) || f.ebitda <= 0 || !ok(f.netDebt)) return null; if (f.netDebt <= 0) return "green";
+      const e2 = f.ebitda * 0.7, nd2 = f.netDebt / e2, cov2 = ok(f.ebit) && ok(f.interest) && f.interest > 0 ? (f.ebit - f.ebitda * 0.3) / f.interest : null;
+      return nd2 <= 3.5 && (!ok(cov2) || cov2 >= 2) ? "green" : nd2 <= 5 && (!ok(cov2) || cov2 >= 1) ? "orange" : "red"; })();
+    const rel = reliability(c, f, i);
+    // Qualité
+    const qual = `<div class="dz-r"><span class="dz-k">Qualité</span><div>
+      <p class="dz-f">${light(V.val[0])} ${shortVerdict("A", V.val[0], V.val[1])} <small>ROCE ${P(f.roce)} pour un coût du capital de ${P(f.k)}</small></p>
+      <p class="dz-f">${light(V.solv[0])} ${shortVerdict("P", V.solv[0], V.solv[1])} <small>${ok(f.netDebt) && f.netDebt <= 0 ? "trésorerie nette" : `dette nette / EBE ${X(f.ndEbitda)}`}</small></p></div></div>`;
+    // Prix
+    const priceTxt = c.off ? `<p class="dz-f">${light("grey")} Retirée de la cote : plus de prix de marché.</p>` : !ok(f.mcap) ? `<p class="dz-f">${light("grey")} Pas de cours disponible.</p>` : `
+      <p class="dz-f">${light(mv[0])} ${shortVerdict("€", mv[0], mv[1])} <small>PER ${X(f.per)} (secteur ${X(st.per && st.per.median)}) · VE / EBE ${X(f.evEbitda)} (secteur ${X(st.evEbitda && st.evEbitda.median)})</small></p>
+      ${selfHistory(c, f)}
+      <table class="dist"><tbody>
+        ${distRow("PER", f.per > 0 ? f.per : null, st.per, stA.per, X)}
+        ${distRow("VE / EBE", f.evEbitda > 0 ? f.evEbitda : null, st.evEbitda, stA.evEbitda, X)}
+        ${distRow("VE / CA", f.evSales, st.evSales, stA.evSales, X)}
+        ${distRow("Capitalisation / fonds propres", f.pbr > 0 ? f.pbr : null, st.pbr, stA.pbr, X)}
+        ${distRow("Rendement du flux disponible", f.fcfYield, st.fcfYield, stA.fcfYield, P, false)}
+        ${distRow("Rendement du dividende", f.divYield, st.divYield, stA.divYield, P, false)}
+      </tbody></table>
+      <p class="ds-leg"><span class="ds-k all"></span>la moitié centrale de la cote <span class="ds-k sec"></span>du secteur <span class="ds-k med"></span>médiane · point : la société (vert : parmi les moins chères du secteur, rouge : parmi les plus chères)</p>`;
+    const priceRow = `<div class="dz-r"><span class="dz-k">Prix</span><div>${priceTxt}</div></div>`;
+    // Ce que le prix suppose
+    let igS = "grey", igTxt = "Non calculable : flux disponible négatif ou instable, ou pas de cours.";
+    if (ig) {
+      const gap = ok(histG) ? ig.g - histG : null;
+      igS = ig.below || (ok(gap) && gap < -0.02) ? "green" : ig.above || (ok(gap) && gap > 0.05) ? "red" : "orange";
+      igTxt = `Le cours suppose un flux disponible en croissance de <b>${ig.below ? "moins de −30 %" : ig.above ? "plus de 60 %" : P(ig.g)} par an pendant 10 ans</b>, puis 2 %.
+        ${ok(histG) ? `Le chiffre d'affaires a crû de ${P(histG)} par an sur 3 ans : ${igS === "green" ? "le marché est plus prudent que le passé récent." : igS === "red" ? "le marché attend bien mieux que le passé récent, pari exigeant." : "attentes proches du passé récent."}` : ""}`;
+    }
+    const igRow = `<div class="dz-r"><span class="dz-k">Ce que le prix suppose</span><div><p class="dz-f">${light(igS)} ${igTxt}</p>
+      <p class="dz-s">Actualisation des flux à l'envers : on cherche la croissance qui justifie la valeur d'entreprise actuelle, au coût du capital de ${P(f.k)}, à partir du flux disponible moyen des 3 derniers exercices${ig ? ` (${M(ig.F)} M ${esc(c.cur)})` : ""}.</p></div></div>`;
+    // Comparables
+    const compsRow = c.off ? "" : `<div class="dz-r"><span class="dz-k">Comparables</span><div>${comps(c, f, i, st)}</div></div>`;
+    // Risques
+    const risks = [];
+    if (crisisS && crisisS !== "green") risks.push([crisisS, `Scénario de crise (EBE −30 %) : ${crisisS === "red" ? "dette insoutenable" : "endettement tendu"}.`]);
+    V.rows.forEach(([n, t, sv]) => { if (sv === "red") risks.push(["red", `${t} : ${shortVerdict(n, sv, "")}.`]); });
+    if (ok(f.per) && f.per > 40) risks.push(["orange", `PER de ${X(f.per)} : la moindre déception sur les résultats peut coûter cher.`]);
+    rel.forEach((t) => risks.push(["grey", `Donnée à vérifier : ${t}.`]));
+    const riskRow = `<div class="dz-r"><span class="dz-k">Risques</span><div>${risks.length ? `<ul class="dz-l">${risks.slice(0, 6).map(([s2, t]) => `<li>${light(s2)}${esc(t)}</li>`).join("")}</ul>` : `<p class="dz-f">${light("green")} Aucun signal d'alerte détecté.</p>`}</div></div>`;
+    // Verdict
+    const good = [], bad = [];
+    if (V.val[0] === "green") good.push("crée de la valeur"); else if (V.val[0] === "red") bad.push("détruit de la valeur");
+    if (V.solv[0] === "green") good.push("solide financièrement"); else if (V.solv[0] === "red") bad.push("endettement fragile");
+    if (mv[0] === "green") good.push("prix sans exigence particulière"); else if (mv[0] === "red") bad.push("prix exigeant");
+    if (igS === "green") good.push("attentes du marché prudentes"); else if (igS === "red") bad.push("le cours suppose une forte croissance");
+    if (crisisS === "red") bad.push("résiste mal à une crise");
+    const verdict = V.val[0] === "red" && (V.solv[0] === "red" || mv[0] === "red") || V.solv[0] === "red" || bad.length >= 3 ? ["red", "À éviter"]
+      : V.val[0] === "green" && V.solv[0] !== "red" && mv[0] !== "red" && bad.length === 0 ? ["green", "À creuser"] : ["orange", "À surveiller"];
+    const why = (verdict[0] === "red" ? bad.concat(good) : good.concat(bad)).slice(0, 3);
+    const relTag = rel.length ? `<span class="rel warn" title="${esc(rel.join(" ; "))}">⚠ données à vérifier (${rel.length})</span>` : `<span class="rel ok">✓ données cohérentes</span>`;
+    return `<div class="decision"><h3 class="dz-h">Décision <small>— faut-il l'acheter ?</small> ${relTag}</h3>
+      <div class="dz-r dz-v ${verdict[0]}"><span class="dz-k">Verdict</span><div><p class="dz-f">${light(verdict[0])} <b>${verdict[1]}</b>${why.length ? ` : ${why.join(", ")}.` : "."}</p></div></div>
+      ${qual}${priceRow}${igRow}${compsRow}${riskRow}
+      <p class="note">Aide à la décision, pas un conseil : verdicts automatiques sur les comptes publiés, à confirmer par l'analyse du métier et de la concurrence.</p></div>`;
+  }
+
   // Phrase d'identité en tête de fiche.
   function intro(c, f, i) {
     const sec = state.meta.sectors[c.s] || "";
@@ -1517,7 +1685,7 @@ const Analyse = (() => {
     curV = { A: V.val, P: V.solv, "€": mv };
     V.rows.forEach(([n, , s, t]) => (curV[n] = [s, t]));
     curT = tileData(c, f, i, st, V, mv);
-    const html = priceBlock(c, f) + intro(c, f, i) +
+    const html = priceBlock(c, f) + (c.s === "finance" ? "" : decisionListed(c, f, i, st, V, mv)) + intro(c, f, i) +
       `<div class="synth"><div class="synth-g">Les deux questions</div>` +
       step("A", "Actionnaire : l'entreprise crée-t-elle de la valeur ?", "", K.share) +
       step("P", "Prêteur : peut-elle rembourser ses dettes ?", "", K.lend) +

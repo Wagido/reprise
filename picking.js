@@ -1,5 +1,5 @@
 "use strict";
-// Onglet « Mon portefeuille » : les valeurs marquées d'une étoile (★) dans l'onglet Analyse ou dans
+// Onglet « Mon portefeuille » : les valeurs marquées d'une étoile (★) dans l'onglet Repérer et décider ou dans
 // une fiche, avec la quantité, le prix d'achat, la plus-value, et pour chacune les deux réponses du
 // plan d'analyse (crée-t-elle de la valeur ? le marché la paie-t-il déjà ?). Suggestions : les
 // sociétés qui remplissent une stratégie et ne sont pas encore dans le portefeuille.
@@ -109,6 +109,49 @@ const Picking = (() => {
     </div>`;
   }
 
+  // Depuis la dernière visite : instantané des valeurs ★ gardé dans le navigateur. « prev » = l'état
+  // vu lors de la dernière visite d'un autre jour ; on compare l'état actuel à celui-ci.
+  const STEP_N = ["Marges", "Investissements", "Financement", "Rentabilité"];
+  const COLW = { green: "vert", orange: "orange", red: "rouge", grey: "gris" };
+  function snap(L) {
+    const o = {};
+    for (const l of L) o[l.c.id] = { px: l.px, sc: l.sc, mv: l.mv ? l.mv[0] : null, fy: Object.keys(l.c.fy || {}).sort().pop() || null };
+    return o;
+  }
+  function sinceLast(L) {
+    if (!L.length) return "";
+    const today = new Date().toISOString().slice(0, 10);
+    let st = null;
+    try { st = JSON.parse(localStorage.getItem("reprise.seen") || "null"); } catch (e) { st = null; }
+    if (!st || !st.last) st = { prev: null, last: { date: today, items: snap(L) } };
+    else if (st.last.date !== today) st = { prev: st.last, last: { date: today, items: snap(L) } };
+    else st.last.items = { ...st.last.items, ...snap(L) };
+    try { localStorage.setItem("reprise.seen", JSON.stringify(st)); } catch (e) { /* ignoré */ }
+    const ref = st.prev;
+    if (!ref) return `<div class="card since"><h3>Depuis ta dernière visite</h3><p class="note">Premier passage enregistré aujourd'hui : à ta prochaine visite (un autre jour), cette carte listera ce qui a bougé sur tes valeurs ★ — cours de plus de 10 %, feux des 4 étapes, feu Marché, nouveaux comptes publiés.</p></div>`;
+    const cur = snap(L), ev = [];
+    for (const l of L) {
+      const a = ref.items[l.c.id], b = cur[l.c.id], n = esc(l.c.n);
+      if (!a) { ev.push([1, l, `<b>${n}</b> ajoutée à tes valeurs suivies.`]); continue; }
+      if (ok(a.px) && ok(b.px) && a.px > 0) {
+        const r = b.px / a.px - 1;
+        if (Math.abs(r) >= 0.1) ev.push([3, l, `<b>${n}</b> : cours <span class="${r > 0 ? "pos" : "neg"}">${r > 0 ? "+" : ""}${nf1.format(r * 100)} %</span> (${nf1.format(a.px)} → ${nf1.format(b.px)}).`]);
+      }
+      if (b.fy && b.fy !== a.fy) ev.push([3, l, `<b>${n}</b> : comptes ${esc(b.fy)} publiés — verdicts recalculés.`]);
+      (b.sc || []).forEach((col, k) => {
+        const old = a.sc && a.sc[k];
+        if (old && col !== old && col !== "grey" && old !== "grey") ev.push([col === "red" || old === "green" ? 2 : 1, l, `<b>${n}</b> : ${STEP_N[k]} passe de <span class="dot ${old}"></span>${COLW[old]} à <span class="dot ${col}"></span>${COLW[col]}.`]);
+      });
+      if (a.mv && b.mv && a.mv !== b.mv && a.mv !== "grey" && b.mv !== "grey") ev.push([2, l, `<b>${n}</b> : feu Marché ${COLW[a.mv]} → <span class="dot ${b.mv}"></span>${COLW[b.mv]} (${b.mv === "green" ? "prix sans exigence particulière" : b.mv === "red" ? "prix exigeant" : "prix dans la norme"}).`]);
+    }
+    for (const id of Object.keys(ref.items)) if (!cur[id]) { const c = state.companies.find((x) => x.id === id); ev.push([0, null, `${c ? `<b>${esc(c.n)}</b>` : "Une valeur"} retirée de tes valeurs suivies.`]); }
+    ev.sort((x, y) => y[0] - x[0]);
+    state.sinceL = ev.map((e) => e[1]);
+    const when = new Date(ref.date).toLocaleDateString("fr-FR", { day: "numeric", month: "long" });
+    return `<div class="card since"><h3>Depuis ta dernière visite <small>— le ${when}</small></h3>
+      ${ev.length ? `<ul class="since-l">${ev.map((e, k) => `<li${e[1] ? ` data-sl="${k}"` : ""}>${e[2]}</li>`).join("")}</ul>` : `<p class="note">Rien de notable : aucun cours n'a bougé de plus de 10 %, aucun feu n'a changé de couleur, pas de nouveaux comptes.</p>`}</div>`;
+  }
+
   function sectorBars(L) {
     const tot = L.reduce((a, l) => a + (l.vEur || 0), 0), byW = tot > 0;
     const by = {};
@@ -150,7 +193,7 @@ const Picking = (() => {
     state.pickSug = list;
     return `<div class="card"><h3>Idées à étudier <small>— sociétés qui remplissent la stratégie, hors portefeuille</small></h3>
       <div class="chips">${Object.entries(STRATS).map(([k, v]) => `<button class="chip" data-sug="${k}" aria-pressed="${k === key}">${esc(v.name)}</button>`).join("")}</div>
-      <p class="note">${esc(STRATS[key].desc)} Critères : ${STRATS[key].crit.map(([l]) => esc(l)).join(" · ")}. Les filtres du haut (zone, secteur, taille) s'appliquent ; le même choix existe dans le filtre « Stratégie » de l'onglet Analyse.</p>
+      <p class="note">${esc(STRATS[key].desc)} Critères : ${STRATS[key].crit.map(([l]) => esc(l)).join(" · ")}. Les filtres du haut (zone, secteur, taille) s'appliquent ; le même choix existe dans le filtre « Stratégie » de l'onglet Repérer et décider.</p>
       ${list.length ? `<div class="tablewrap"><table class="pf-sug"><thead><tr><th></th><th class="l">Société</th><th>Score</th><th>ROCE</th><th>PER</th><th>VE/EBE</th></tr></thead><tbody>
         ${list.map((r, k) => `<tr data-s="${k}"><td>${starBtn(r.c.id)}</td><td class="l">${esc(r.c.n)}<span class="flag">${r.c.c} · ${esc((state.meta.sectors[r.c.s] || "").split(/[ ,]/)[0])}</span></td>
           <td>${ok(r.score) ? r.score : "—"}</td><td>${P(r.roce)}</td><td>${ok(r.per) ? nf1.format(r.per) : "—"}</td><td>${X(r.evx)}</td></tr>`).join("")}
@@ -161,8 +204,9 @@ const Picking = (() => {
     const L = lines();
     state.pfLines = L;
     $("pickOut").innerHTML = `
-      <div class="card"><h3>Mon portefeuille <small>— les valeurs marquées ★ dans l'onglet Analyse ou dans une fiche</small></h3>
-        ${L.length ? summary(L) : `<p class="note">Aucune valeur pour l'instant : clique sur ☆ dans le tableau de l'onglet Analyse, dans une fiche, ou dans les idées ci-dessous.</p>`}</div>
+      <div class="card"><h3>Mon portefeuille <small>— les valeurs marquées ★ dans l'onglet Repérer et décider ou dans une fiche</small></h3>
+        ${L.length ? summary(L) : `<p class="note">Aucune valeur pour l'instant : clique sur ☆ dans le tableau de l'onglet Repérer et décider, dans une fiche, ou dans les idées ci-dessous.</p>`}</div>
+      ${sinceLast(L)}
       ${L.length ? table(L) + `<p class="note">Feux des 4 étapes et du marché : mêmes verdicts que les fiches (survoler pour le détail). Cours / valeur estimée : capitalisation comparée à la moyenne de la valeur par le multiple du secteur et par les flux actualisés. Valeurs en euros au dernier cours. Portefeuille enregistré dans ce navigateur uniquement. Outil d'aide à la décision, pas un conseil en investissement.</p>` + sectorBars(L) : ""}
       ${suggestions()}`;
   }
@@ -179,6 +223,8 @@ const Picking = (() => {
       const st = e.target.closest("[data-star]");
       if (st) { Fav.toggle(st.dataset.star); render(); return; }
       if (e.target.closest("button,input")) return;
+      const sl = e.target.closest("li[data-sl]");
+      if (sl) { const c = state.sinceL[Number(sl.dataset.sl)]; if (c) openDetail(c.c); return; }
       const tr = e.target.closest("tr[data-k]"), ts = e.target.closest("tr[data-s]");
       if (tr) openDetail(state.pfLines[Number(tr.dataset.k)].c);
       else if (ts) openDetail(state.pickSug[Number(ts.dataset.s)].c);
